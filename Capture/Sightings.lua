@@ -85,7 +85,7 @@ end
 
 -- Drops everything waiting, and the throttle stamps with it: a stamp says
 -- "already queued", which is no longer true of anything dropped here.
-local function ClearQueue()
+function Capture.ClearQueue()
     DropQueue()
     wipe(queuedAt)
 end
@@ -102,7 +102,7 @@ end
 -- later, with a fresh character record and a fresh row.
 ns.RegisterStore("sighting queue", function(guid)
     if guid == nil then
-        ClearQueue()
+        Capture.ClearQueue()
         return
     end
 

@@ -158,6 +158,8 @@ ns.RegisterStore("sightings", Sightings.Forget)
 -- from sightings alone. Diary entries, sessions and interactions stay.
 -- Returns how many records went.
 function Sightings.DeleteAll()
+    -- Pending sightings would otherwise write the deleted rows back next frame.
+    ns.SightingCapture.ClearQueue()
     Sightings.Forget(nil)
     for guid, record in pairs(ns.db.characters) do
         if not ns.Diary.IsDiary(guid) then record.seen = nil end
