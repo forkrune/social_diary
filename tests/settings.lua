@@ -829,8 +829,17 @@ ns.Characters.Observe(KEPT, { first = "Kept", surname = "Close" })
 ns.Diary.Add(KEPT, { source = "test" })
 ns.Characters.Seen(KEPT, WHERE)
 
+-- A nameplate arrives while the question is open. Its next frame would
+-- otherwise write the person and sighting back after confirmation.
+mock.mapID, mock.zone, mock.inInstance, mock.pvpType = 1412, "Mulgore", false, nil
+Eq((Capture.Evaluate()), "active", "setup: not listening")
+while Capture.QueueLength() > 0 do Drain() end
 ns.UI.SettingsPage().wipeSightings:Click()
-mock.AnswerPopup("accept")
+mock.SetUnit("nameplate8", { guid = SEEN, name = { "Often", "Seen" }, level = 14 })
+mock.fire("NAME_PLATE_UNIT_ADDED", "nameplate8")
+Eq(Capture.QueueLength(), 1, "setup: sighting not pending")
+Check(mock.AnswerPopup("accept"), "missing confirmation for deleting sightings")
+Drain()
 Eq(next(ns.db.sightings), nil, "raw sightings survived 'Delete all sightings'")
 Eq(ns.Sightings.Summary(SEEN), nil, "'Delete all sightings' left the rolled-up summary")
 Eq(ns.Sightings.SeenBefore(SEEN, mock.now + 3600), nil, "'Seen N times' survived 'Delete all sightings'")
@@ -840,6 +849,13 @@ Check(ns.Characters.Get(TRADED), "'Delete all sightings' deleted someone with an
 Eq(ns.Characters.Get(TRADED).seen, nil, "'Delete all sightings' left where a stranger was last seen")
 Check(ns.Characters.Get(KEPT) and ns.Characters.Get(KEPT).seen, "'Delete all sightings' touched a diary entry")
 Check(ns.Diary.IsDiary(KEPT), "'Delete all sightings' removed a diary entry")
+
+-- A fresh event for the same person must still count, even within a minute.
+mock.fire("NAME_PLATE_UNIT_ADDED", "nameplate8")
+Eq(Capture.QueueLength(), 1, "the discarded sighting throttled a new one")
+Drain()
+Eq(#ns.Sightings.For(SEEN), 1, "a fresh sighting was not recorded")
+mock.SetUnit("nameplate8", nil)
 
 -- One person, from every registered store: a visit's member list, the
 -- saved roster, the toast cooldown and the toast on screen, and the

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- Deleted sightings no longer reappear in _Recently nearby_
+
 ## [4.2.0-alpha.1]
 
 This alpha update brings more of your everyday adventures into _Your Diary_, with more precise accounts of who watched and who helped. These changes have not yet been checked in the game.
