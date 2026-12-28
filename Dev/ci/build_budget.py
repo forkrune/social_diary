@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Share independent lock-queue and native-work budgets across a CI job."""
+
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+
+LOCK = Path("/run/lock/github-actions-build/build.lock")
+QUEUE_SECONDS = 10800
+WORK_SECONDS = 900
+
+
+class Cancelled(Exception):
+    def __init__(self, signum):
+        self.status = 128 + signum
+
+
+def save(path, state):
+    pending = path.with_suffix(".tmp")
+    pending.write_text(json.dumps(state) + "\n", encoding="utf-8")
+    pending.replace(path)
+
+
+def run_work(command, remaining):
+    started = time.monotonic()
+    process = subprocess.Popen(command, start_new_session=True)
+    try:
+        status = process.wait(timeout=max(0, remaining - (time.monotonic() - started)))
+        return status if status >= 0 else 128 - status
+    except subprocess.TimeoutExpired:
+        print("Native work budget exhausted.", file=sys.stderr)
+        return 124
+    finally:
+        # Keep the host lock until the entire timed-out/cancelled process group stops.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+
+
+def run(command, state_path, lock_path=LOCK, queue_seconds=QUEUE_SECONDS, work_seconds=WORK_SECONDS):
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        state = {"queue_seconds": 0, "work_seconds": 0}
+    for key in ("queue_seconds", "work_seconds"):
+        value = state[key]
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError("Invalid persisted CI budget")
+    work_left = work_seconds - state["work_seconds"]
+    if work_left <= 0:
+        print("Native work budget exhausted.", file=sys.stderr)
+        return 124
+
+    # r+ deliberately refuses to create the host-owner-provisioned lock.
+    with lock_path.open("r+") as lock:
+        queue_left = max(0, queue_seconds - state["queue_seconds"])
+        started = time.monotonic()
+        contended = False
+        try:
+            while True:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    if contended and time.monotonic() - started > queue_left:
+                        print("Shared lock queue budget exhausted.", file=sys.stderr)
+                        return 75
+                    break
+                except BlockingIOError:
+                    contended = True
+                    left = queue_left - (time.monotonic() - started)
+                    if left <= 0:
+                        print("Shared lock queue budget exhausted.", file=sys.stderr)
+                        return 75
+                    time.sleep(min(0.1, left))
+        finally:
+            if contended:
+                state["queue_seconds"] += time.monotonic() - started
+            save(state_path, state)
+
+        started = time.monotonic()
+        try:
+            return run_work(command, work_left)
+        finally:
+            state["work_seconds"] += time.monotonic() - started
+            save(state_path, state)
+
+
+def main():
+    def cancel(signum, _frame):
+        raise Cancelled(signum)
+
+    signal.signal(signal.SIGINT, cancel)
+    signal.signal(signal.SIGTERM, cancel)
+    key = "-".join(os.environ[name] for name in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB"))
+    if not key or any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_" for character in key):
+        raise ValueError("Invalid CI job identity")
+    state_path = Path(subprocess.check_output(
+        ["git", "rev-parse", "--git-path", f"social-diary-budget-{key}.json"], text=True).strip())
+    return run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", *sys.argv[1:]], state_path)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except Cancelled as error:
+        sys.exit(error.status)
+    except (OSError, ValueError, KeyError) as error:
+        print(f"CI budget failed: {error}", file=sys.stderr)
+        sys.exit(2)

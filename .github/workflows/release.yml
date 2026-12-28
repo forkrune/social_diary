@@ -18,7 +18,9 @@ concurrency:
 jobs:
   test:
     runs-on: [self-hosted, Linux, X64, azure, social_diary]
-    timeout-minutes: 15
+    timeout-minutes: 200
+    env:
+      BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -31,21 +33,19 @@ jobs:
           python3 Dev/ci/package.py prepare tag
 
       - name: Check packaging and locale generation
-        env:
-          BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
         run: |
           python3 -m unittest discover -s Dev/ci -p 'test_*.py'
           luajit Dev/Locale/extract.lua --check
 
       - name: Run every registered test in a fresh process
-        env:
-          BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
         run: bash Dev/ci/test.sh
 
   package:
     needs: test
     runs-on: [self-hosted, Linux, X64, azure, social_diary]
-    timeout-minutes: 15
+    timeout-minutes: 200
+    env:
+      BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
     permissions:
       contents: write
     steps:
@@ -59,8 +59,6 @@ jobs:
 
       - name: Package without publishing
         uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812 # v2
-        env:
-          BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
         with:
           args: -d -p 0 -w 0 -a 0 -n "{package-name}-{project-version}"
 

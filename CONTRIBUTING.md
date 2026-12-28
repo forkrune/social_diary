@@ -44,15 +44,23 @@ The pinned BigWigs packager is a composite Bash action, not a Docker action.
 Its setup and release scripts are preserved; any future SVN externals or
 WoWInterface publishing need their corresponding host tools preinstalled.
 
-Self-hosted checks and packaging acquire the shared host lock at
-`/run/lock/github-actions-build/build.lock` using `flock`, with a five-minute
-wait within the existing fifteen-minute job timeout. The host owner creates
+Self-hosted native steps acquire the shared host lock at
+`/run/lock/github-actions-build/build.lock` using Python's compatible
+`fcntl.flock`. Each job has separate cumulative allowances: up to three hours
+waiting for the lock and fifteen minutes executing native work. Neither
+allowance resets between steps. The enclosing job timeout is 200 minutes,
+including five minutes for checkout, upload and orchestration. External-fork
+checks retain their original fifteen-minute hosted job timeout without
+waiting for the shared host lock. The host owner creates
 the lock under a root-owned, non-group-writable parent, owns it as
 `root:gha-build` with mode `0660`, and adds the runner user to `gha-build`.
-Workflows never create or change host permissions. A step-scoped `BASH_ENV`
-hook re-enters each Bash step under the lock, including both upstream packager
-steps, then removes the hook to avoid nested lock acquisition. The lock is
-released when that step exits; hosted checks do not use it.
+Workflows never create the host lock or change host permissions. A job-scoped
+`BASH_ENV` hook re-enters each Bash step under the lock, including provenance,
+both upstream packager steps, verification and publication, then removes the
+hook to avoid nested lock acquisition. A small Python helper records the two
+budgets in Git metadata, keyed by run, attempt and job. It kills the native
+process group when its remaining work allowance expires, before releasing the
+lock. No daemon is used, and hosted checks do not use this helper.
 
 The mock does not do layout. For anything a player sees, try it in the game
 client as well.
