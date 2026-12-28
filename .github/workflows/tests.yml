@@ -17,7 +17,8 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    # Fork pull requests keep every check, but never execute on a persistent host.
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["ubuntu-24.04"]' || '["self-hosted","Linux","X64","azure","social_diary"]') }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -26,14 +27,19 @@ jobs:
           persist-credentials: false
 
       - name: Install LuaJIT
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y luajit
 
       - name: Check packaging and locale generation
+        env:
+          BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
         run: |
           python3 -m unittest discover -s Dev/ci -p 'test_*.py'
           luajit Dev/Locale/extract.lua --check
 
       - name: Run every registered test in a fresh process
+        env:
+          BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
         run: bash Dev/ci/test.sh
 
       - name: Stamp the main testing build
@@ -43,6 +49,8 @@ jobs:
       - name: Package the main testing build
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: BigWigsMods/packager@01e8631a69c69d7654c788d152630d5fed9e3812 # v2
+        env:
+          BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
         with:
           args: -d -p 0 -w 0 -a 0 -n "{package-name}-main-{project-abbreviated-hash}"
 

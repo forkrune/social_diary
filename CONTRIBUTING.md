@@ -35,6 +35,25 @@ an installable addon ZIP, with the source commit and checksums, as an Actions
 artifact retained for 14 days. Pull requests validate the changes before
 integration.
 
+Trusted CI jobs use the Linux X64 Azure runner labelled `social_diary`.
+External-fork pull requests run the same checks on GitHub-hosted Ubuntu;
+only that hosted fallback installs LuaJIT during the workflow. The host owner
+must provision Bash 4.3+, LuaJIT, Python 3, Git, GitHub CLI, zip/unzip and the
+standard GNU tools. Keep full Git history available for package provenance.
+The pinned BigWigs packager is a composite Bash action, not a Docker action.
+Its setup and release scripts are preserved; any future SVN externals or
+WoWInterface publishing need their corresponding host tools preinstalled.
+
+Self-hosted checks and packaging acquire the shared host lock at
+`/run/lock/github-actions-build/build.lock` using `flock`, with a five-minute
+wait within the existing fifteen-minute job timeout. The host owner creates
+the lock under a root-owned, non-group-writable parent, owns it as
+`root:gha-build` with mode `0660`, and adds the runner user to `gha-build`.
+Workflows never create or change host permissions. A step-scoped `BASH_ENV`
+hook re-enters each Bash step under the lock, including both upstream packager
+steps, then removes the hook to avoid nested lock acquisition. The lock is
+released when that step exits; hosted checks do not use it.
+
 The mock does not do layout. For anything a player sees, try it in the game
 client as well.
 
