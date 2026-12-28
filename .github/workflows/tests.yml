@@ -17,8 +17,11 @@ concurrency:
 
 jobs:
   test:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Fork pull requests keep every check, but never execute on a persistent host.
+    runs-on: ${{ fromJSON(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && '["ubuntu-24.04"]' || '["self-hosted","Linux","X64","azure","social_diary"]') }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 15 || 200 }}
+    env:
+      BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -26,6 +29,7 @@ jobs:
           persist-credentials: false
 
       - name: Install LuaJIT
+        if: runner.environment == 'github-hosted'
         run: sudo apt-get update && sudo apt-get install -y luajit
 
       - name: Check packaging and locale generation
