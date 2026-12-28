@@ -35,7 +35,10 @@ an installable addon ZIP, with the source commit and checksums, as an Actions
 artifact retained for 14 days. Pull requests validate the changes before
 integration.
 
-Trusted CI jobs use the Linux X64 Azure runner labelled `social_diary`.
+Trusted checks and main-build packaging use the Linux X64 Azure runner
+labelled `social_diary`. The tag package/publish job retains its original
+GitHub-hosted Ubuntu runner and fifteen-minute deadline, isolating its
+`contents: write` token from the persistent build user.
 External-fork pull requests run the same checks on GitHub-hosted Ubuntu;
 only that hosted fallback installs LuaJIT during the workflow. The host owner
 must provision Bash 4.3+, LuaJIT, Python 3, Git, GitHub CLI, zip/unzip and the
@@ -60,7 +63,8 @@ both upstream packager steps, verification and publication, then removes the
 hook to avoid nested lock acquisition. A small Python helper records the two
 budgets in Git metadata, keyed by run, attempt and job. It kills the native
 process group when its remaining work allowance expires, before releasing the
-lock. No daemon is used, and hosted checks do not use this helper.
+lock. No daemon is used. Hosted checks and tag publishing skip this helper
+and never access the managed host lock.
 
 The mock does not do layout. For anything a player sees, try it in the game
 client as well.

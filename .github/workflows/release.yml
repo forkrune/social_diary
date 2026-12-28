@@ -42,8 +42,8 @@ jobs:
 
   package:
     needs: test
-    runs-on: [self-hosted, Linux, X64, azure, social_diary]
-    timeout-minutes: 200
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     env:
       BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
     permissions:

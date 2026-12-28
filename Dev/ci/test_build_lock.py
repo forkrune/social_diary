@@ -17,7 +17,7 @@ spec.loader.exec_module(budget)
 
 
 class BuildLockTests(unittest.TestCase):
-    def run_step(self, runner):
+    def run_step(self, runner, body=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fake = root / "python3"
@@ -29,7 +29,7 @@ exec bash --noprofile --norc -e -o pipefail "$@"
 ''')
             fake.chmod(0o755)
             step = root / "step.sh"
-            step.write_text('printf "step:%s:%s\\n" "$1" "${BASH_ENV:-unset}"\nbash -c \'echo child\'\n')
+            step.write_text(body or 'printf "step:%s:%s\\n" "$1" "${BASH_ENV:-unset}"\nbash -c \'echo child\'\n')
             log = root / "lock.log"
             result = subprocess.run(
                 ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", str(step), "argument"],
@@ -52,6 +52,13 @@ exec bash --noprofile --norc -e -o pipefail "$@"
         self.assertEqual(calls, [])
         self.assertTrue(result.stdout.startswith("step:argument:"))
         self.assertTrue(result.stdout.endswith("\nchild\n"))
+
+    def test_hosted_publication_guard_failure_is_not_bypassed(self):
+        result, calls = self.run_step("github-hosted", 'echo "publication blocked" >&2\nexit 7\n')
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(result.stderr, "publication blocked\n")
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(calls, [])
 
 
 class BudgetTests(unittest.TestCase):
