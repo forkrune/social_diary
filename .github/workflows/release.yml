@@ -18,9 +18,10 @@ concurrency:
 jobs:
   test:
     runs-on: [self-hosted, Linux, X64, azure, social_diary]
-    timeout-minutes: 200
+    timeout-minutes: 15
     env:
       BASH_ENV: ${{ github.workspace }}/Dev/ci/build-lock-env.sh
+      SOCIAL_DIARY_BUILD_MODE: light
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

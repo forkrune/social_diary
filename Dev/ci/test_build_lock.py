@@ -124,6 +124,21 @@ class BudgetTests(unittest.TestCase):
         self.assertGreaterEqual(state["queue_seconds"], 0.05)
         self.assertEqual(state["work_seconds"], 0)
 
+    def test_light_work_runs_with_global_lock_held_and_keeps_aggregate_budget(self):
+        with self.lock.open("r+") as held:
+            budget.fcntl.flock(held, budget.fcntl.LOCK_EX | budget.fcntl.LOCK_NB)
+            self.assertEqual(self.run_budget([sys.executable, "-c", "raise SystemExit(7)"],
+                                             queue_seconds=0, lock_required=False), 7)
+            state = json.loads(self.state.read_text())
+            self.assertEqual(state["queue_seconds"], 0)
+            self.assertGreater(state["work_seconds"], 0)
+            state["work_seconds"] = 900
+            self.state.write_text(json.dumps(state))
+            self.assertEqual(self.run_budget([sys.executable, "-c", "raise SystemExit(99)"],
+                                             lock_required=False), 124)
+            with self.lock.open("r+") as other, self.assertRaises(BlockingIOError):
+                budget.fcntl.flock(other, budget.fcntl.LOCK_EX | budget.fcntl.LOCK_NB)
+
     def test_expired_work_kills_descendants_before_releasing_host_lock(self):
         child_pid = self.root / "child.pid"
         command = [
@@ -132,21 +147,27 @@ class BudgetTests(unittest.TestCase):
             "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
             "pathlib.Path(sys.argv[1]).write_text(str(child.pid)); time.sleep(30)",
             str(child_pid)]
-        self.assertEqual(self.run_budget(command, work_seconds=0.5), 124)
-        self.assertTrue(child_pid.exists())
-        proc = Path("/proc") / child_pid.read_text()
-        if proc.exists():
-            self.assertEqual((proc / "stat").read_text().split()[2], "Z")
-        self.assertEqual(self.run_budget([sys.executable, "-c", "raise SystemExit(99)"],
-                                         work_seconds=0.5), 124)
-        with self.lock.open("r+") as lock:
-            budget.fcntl.flock(lock, budget.fcntl.LOCK_EX | budget.fcntl.LOCK_NB)
+        for lock_required in (True, False):
+            with self.subTest(lock_required=lock_required):
+                self.state.unlink(missing_ok=True)
+                child_pid.unlink(missing_ok=True)
+                self.assertEqual(self.run_budget(command, work_seconds=0.5,
+                                                 lock_required=lock_required), 124)
+                self.assertTrue(child_pid.exists())
+                proc = Path("/proc") / child_pid.read_text()
+                if proc.exists():
+                    self.assertEqual((proc / "stat").read_text().split()[2], "Z")
+                self.assertEqual(self.run_budget([sys.executable, "-c", "raise SystemExit(99)"],
+                                                 work_seconds=0.5,
+                                                 lock_required=lock_required), 124)
+                with self.lock.open("r+") as lock:
+                    budget.fcntl.flock(lock, budget.fcntl.LOCK_EX | budget.fcntl.LOCK_NB)
 
     def test_work_failure_keeps_exit_status_and_charges_the_shared_budget(self):
         self.assertEqual(self.run_budget([sys.executable, "-c", "raise SystemExit(7)"]), 7)
         self.assertGreater(json.loads(self.state.read_text())["work_seconds"], 0)
 
-    def cli(self, step, work_seconds=0.7):
+    def cli(self, step, work_seconds=0.7, mode="locked"):
         subprocess.run(["git", "init", "--quiet", str(self.root)], check=True, capture_output=True)
         bootstrap = '''
 import functools, importlib.util, sys
@@ -163,9 +184,36 @@ sys.exit(status)
 '''
         command = [sys.executable, "-c", bootstrap, str(HOOK.with_name("build_budget.py")),
                    str(self.lock), str(step), str(work_seconds)]
-        env = dict(os.environ, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="test")
+        env = dict(os.environ, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="test",
+                   SOCIAL_DIARY_BUILD_MODE=mode)
         env.pop("BASH_ENV", None)
         return command, env
+
+    def test_explicit_light_cli_runs_without_accessing_held_managed_lock(self):
+        step = self.root / "step.sh"
+        step.write_text("echo completed\n")
+        command, env = self.cli(step, mode="light")
+        with self.lock.open("r+") as held:
+            budget.fcntl.flock(held, budget.fcntl.LOCK_EX | budget.fcntl.LOCK_NB)
+            result = subprocess.run(command, cwd=self.root, env=env, capture_output=True, text=True,
+                                    timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "completed\n")
+        state = json.loads((self.root / ".git/social-diary-budget-1-1-test.json").read_text())
+        self.assertEqual(state["queue_seconds"], 0)
+        self.assertGreater(state["work_seconds"], 0)
+
+    def test_unknown_work_mode_is_rejected_before_running_native_step(self):
+        step = self.root / "step.sh"
+        step.write_text("echo must-not-run\n")
+        env = dict(os.environ, GITHUB_RUN_ID="1", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="test",
+                   SOCIAL_DIARY_BUILD_MODE="ligth")
+        result = subprocess.run([sys.executable, str(HOOK.with_name("build_budget.py")), str(step)],
+                                cwd=self.root, env=env, capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("SOCIAL_DIARY_BUILD_MODE must be locked or light", result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertFalse(self.state.exists())
 
     def test_separate_hook_processes_share_the_job_work_deadline(self):
         step = self.root / "step.sh"
@@ -220,6 +268,12 @@ sys.exit(status)
         self.lock.unlink()
         with self.assertRaises(FileNotFoundError):
             self.run_budget()
+        self.assertFalse(self.lock.exists())
+
+    def test_light_work_does_not_require_or_create_host_lock(self):
+        self.lock.unlink()
+        self.assertEqual(self.run_budget([sys.executable, "-c", "raise SystemExit(0)"],
+                                         lock_required=False), 0)
         self.assertFalse(self.lock.exists())
 
 

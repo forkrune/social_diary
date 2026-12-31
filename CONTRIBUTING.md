@@ -47,24 +47,26 @@ The pinned BigWigs packager is a composite Bash action, not a Docker action.
 Its setup and release scripts are preserved; any future SVN externals or
 WoWInterface publishing need their corresponding host tools preinstalled.
 
-Self-hosted native steps acquire the shared host lock at
-`/run/lock/github-actions-build/build.lock` using Python's compatible
-`fcntl.flock`. Each job has separate cumulative allowances: up to three hours
-waiting for the lock and fifteen minutes executing native work. Neither
-allowance resets between steps. The enclosing job timeout is 200 minutes,
-including five minutes for checkout, upload and orchestration. External-fork
-checks retain their original fifteen-minute hosted job timeout without
-waiting for the shared host lock. The host owner creates
-the lock under a root-owned, non-group-writable parent, owns it as
-`root:gha-build` with mode `0660`, and adds the runner user to `gha-build`.
-Workflows never create the host lock or change host permissions. A job-scoped
-`BASH_ENV` hook re-enters each Bash step under the lock, including provenance,
-both upstream packager steps, verification and publication, then removes the
-hook to avoid nested lock acquisition. A small Python helper records the two
-budgets in Git metadata, keyed by run, attempt and job. It kills the native
-process group when its remaining work allowance expires, before releasing the
-lock. No daemon is used. Hosted checks and tag publishing skip this helper
-and never access the managed host lock.
+The trusted checks, tag tests and main packaging are light work: Python
+standard-library fixtures, fresh-process LuaJIT tests and repository-local ZIP
+packaging. They use `SOCIAL_DIARY_BUILD_MODE: light` to avoid waiting behind
+unrelated compiler jobs. No compiler, shared SDK or host mutation is involved.
+Every job retains its original fifteen-minute enclosing deadline. A job-scoped
+`BASH_ENV` hook shares an independent aggregate 900-second native-work budget
+across all Bash steps, including the pinned packager's composite steps, without
+resetting between steps. A small Python helper stores usage in Git metadata,
+keyed by run, attempt and job, and kills the native process group when its
+remaining allowance expires. The hook is removed before running each step to
+avoid nested budget accounting. Hosted checks and tag publishing skip this
+helper entirely.
+
+The helper's default `locked` mode remains available for genuinely heavy work:
+it acquires `/run/lock/github-actions-build/build.lock` using compatible
+`fcntl.flock` and separately limits cumulative lock waiting to three hours.
+Only the host owner creates that lock as `root:gha-build`, mode `0660`, under
+a root-owned, non-group-writable parent. Workflows never create it or change
+host permissions. The current light paths do not access it, and no daemon is
+used.
 
 The mock does not do layout. For anything a player sees, try it in the game
 client as well.
