@@ -41,8 +41,10 @@ GitHub-hosted Ubuntu runner and fifteen-minute deadline, isolating its
 `contents: write` token from the persistent build user.
 External-fork pull requests run the same checks on GitHub-hosted Ubuntu;
 only that hosted fallback installs LuaJIT during the workflow. The host owner
-must provision Bash 4.3+, LuaJIT, Python 3, Git, GitHub CLI, zip/unzip and the
-standard GNU tools. Keep full Git history available for package provenance.
+must provision Bash 4.3+, LuaJIT, Python 3.9+, Git, GitHub CLI, zip/unzip and
+the standard GNU tools. The budget helper uses Linux 5.3+ process descriptors
+(`pidfd_open`) and child subreaping (`prctl`) to wait for the step’s process
+group before releasing the lock. Keep full Git history available for package provenance.
 The pinned BigWigs packager is a composite Bash action, not a Docker action.
 Its setup and release scripts are preserved; any future SVN externals or
 WoWInterface publishing need their corresponding host tools preinstalled.

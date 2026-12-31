@@ -163,6 +163,67 @@ class BudgetTests(unittest.TestCase):
                 with self.lock.open("r+") as lock:
                     budget.fcntl.flock(lock, budget.fcntl.LOCK_EX | budget.fcntl.LOCK_NB)
 
+    def test_reap_owned_group_before_unlock_even_when_leader_succeeds(self):
+        # A short-lived leader leaves two sleepers in its group. Check at
+        # the final budget write, while an independent opener is still excluded.
+        marker = self.root / "children"
+        command = [sys.executable, "-c", """
+import pathlib, subprocess, sys
+children = [subprocess.Popen(["sleep", "30"]) for _ in range(2)]
+pathlib.Path(sys.argv[1]).write_text(" ".join(str(p.pid) for p in children))
+""", str(marker)]
+        save = budget.save
+
+        def check_cleanup(path, state):
+            if state["work_seconds"]:
+                with self.lock.open("r+") as other, self.assertRaises(BlockingIOError):
+                    budget.fcntl.flock(other, budget.fcntl.LOCK_EX | budget.fcntl.LOCK_NB)
+                for pid in marker.read_text().split():
+                    self.assertFalse((Path("/proc") / pid).exists(), "unreaped group member")
+            save(path, state)
+
+        with subprocess.Popen(["sleep", "30"]) as unrelated:
+            try:
+                with patch.object(budget, "save", side_effect=check_cleanup):
+                    self.assertEqual(self.run_budget(command), 0)
+                self.assertIsNone(unrelated.poll())
+            finally:
+                unrelated.kill()
+
+    def test_cancellation_during_launch_and_cleanup_keeps_ownership(self):
+        # Deliver signals at the two handoffs without relying on a scheduler.
+        real_popen = subprocess.Popen
+        real_killpg = os.killpg
+        children = []
+
+        def launch(*args, **kwargs):
+            children.append(real_popen(*args, **kwargs))
+            budget.signal.raise_signal(budget.signal.SIGTERM)
+            return children[-1]
+
+        def terminate(group, sig):
+            self.assertEqual(group, children[-1].pid)
+            self.assertIsNone(children[-1].returncode)
+            budget.signal.raise_signal(budget.signal.SIGINT)
+            real_killpg(group, sig)
+
+        for sig in (budget.signal.SIGTERM, budget.signal.SIGINT):
+            previous = budget.signal.signal(sig, budget.cancel)
+            self.addCleanup(budget.signal.signal, sig, previous)
+        try:
+            with patch.object(subprocess, "Popen", side_effect=launch), \
+                    patch.object(os, "killpg", side_effect=terminate), \
+                    self.assertRaises(budget.Cancelled) as caught:
+                self.run_budget(["sleep", "30"])
+            self.assertEqual(caught.exception.status, 143)
+            self.assertEqual(children[0].returncode, -budget.signal.SIGKILL)
+            self.assertGreater(json.loads(self.state.read_text())["work_seconds"], 0)
+        finally:
+            for child in children:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+
     def test_work_failure_keeps_exit_status_and_charges_the_shared_budget(self):
         self.assertEqual(self.run_budget([sys.executable, "-c", "raise SystemExit(7)"]), 7)
         self.assertGreater(json.loads(self.state.read_text())["work_seconds"], 0)
