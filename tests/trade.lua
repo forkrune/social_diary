@@ -102,3 +102,67 @@ Check(Pending(), "snapshot dropped on TRADE_CLOSED, before the verdict")
 mock.RunTimers()
 Eq(Pending(), nil, "stale snapshot never expired")
 Eq(ns.Interactions.Count(GUID), 3, "an abandoned trade was stored")
+
+--------------------------------------------------------------------------
+Section("forgetting a trade before its result (PRV-3)")
+
+-- A closed window can still be waiting for its verdict. Forgetting the
+-- partner must also forget what they handed over, even if the verdict lands.
+mock.fire("TRADE_SHOW")
+mock.fire("TRADE_ACCEPT_UPDATE", 1, 1)
+mock.fire("TRADE_CLOSED")
+local waiting = Pending()
+Check(waiting and waiting.agreed, "setup: no accepted trade awaiting confirmation")
+ns.Characters.Forget(GUID)
+Eq(Pending(), nil, "forget left a pending trade")
+Eq(next(waiting), nil, "the expiry timer still holds the forgotten trade")
+mock.fire("UI_INFO_MESSAGE", 251)
+Eq(ns.Interactions.Count(GUID), 0, "late confirmation restored a forgotten trade")
+Eq(ns.Recent.Get("trade"), nil, "late confirmation restored the forgotten partner")
+Eq(#told, 4, "a forgotten trade was reported as completed")
+
+-- A fresh trade with the same person is independent of the old timer.
+-- Neither forgetting somebody else nor clearing sightings cancels it.
+mock.fire("TRADE_SHOW")
+ns.Diary.Add(GUID, { source = "test" })
+ns.Characters.Forget(F.PUG.guid)
+ns.Sightings.DeleteAll()
+mock.RunTimers()
+mock.fire("UI_INFO_MESSAGE", 251)
+mock.fire("UI_INFO_MESSAGE", 251)
+Eq(ns.Interactions.Count(GUID), 1, "the next trade was lost or counted twice")
+Eq(ns.Recent.Get("trade"), GUID, "the new trade partner was not remembered")
+Eq(#told, 5, "the new trade was not reported exactly once")
+
+-- A full wipe while the window is still open must also drop the snapshot.
+mock.fire("TRADE_SHOW")
+Check(Pending(), "setup: no open trade")
+ns.WipeData()
+Eq(Pending(), nil, "wipe left a pending trade")
+mock.fire("TRADE_ACCEPT_UPDATE", 1, 1)
+mock.fire("TRADE_CLOSED")
+mock.fire("UI_INFO_MESSAGE", 251)
+Eq(ns.Interactions.Count(GUID), 0, "late confirmation restored a wiped trade")
+Eq(ns.Recent.Get("trade"), nil, "late confirmation restored a wiped partner")
+Eq(#told, 5, "a wiped trade was reported as completed")
+
+-- Confirmation can also come just before forgetting. When the bags catch
+-- up, a gift stays a gift, but it must not bring its giver back.
+mock.fire("PLAYER_ENTERING_WORLD")
+mock.RunTimers()
+local j = ns.Journey.Mine()
+local link = "|cff0070dd|Hitem:6079::::::::10:::::|h[Traveller's Cape]|h|r"
+mock.itemInfo[6079] = { classID = 4, subclassID = 1, equipLoc = "INVTYPE_CLOAK" }
+mock.trade = { received = { { name = "Traveller's Cape", link = link, count = 1 } }, given = {} }
+mock.fire("TRADE_SHOW")
+mock.fire("UI_INFO_MESSAGE", 251)
+Eq(ns.Interactions.Count(GUID), 1, "setup: gift trade not recorded")
+ns.Characters.Forget(GUID)
+mock.now = mock.now + 2
+mock.bags[0][1] = { link = link, quality = 3 }
+mock.fire("BAG_UPDATE_DELAYED")
+local first, candidate = j.firsts.rare, ns.Upgrades.Candidate(j, "6079:0")
+Eq(first and first.from, "trade", "the first rare item lost its origin")
+Eq(candidate and candidate.from, "trade", "the possible upgrade lost its origin")
+Eq(first.guid, nil, "the first rare item restored its forgotten giver")
+Eq(candidate.guid, nil, "the possible upgrade restored its forgotten giver")

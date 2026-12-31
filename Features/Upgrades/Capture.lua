@@ -632,6 +632,16 @@ ns.On("SD_TRADE_COMPLETED", function(_, guid, received)
     lastTrade = { guid = guid, t = ns.Now(), received = received }
 end)
 
+-- The bags can update after the giver has been forgotten. As with
+-- gifts already on the route, keep the origin without the giver.
+ns.RegisterStore("upgrade trade", function(guid)
+    if guid == nil then
+        lastTrade = nil
+    elseif lastTrade and lastTrade.guid == guid then
+        lastTrade.guid = nil
+    end
+end)
+
 -- For the tests: a session's end without the client's (what a login finds
 -- is then read afresh), and the clocks.
 ns._test.Upgrades = {
