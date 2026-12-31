@@ -37,6 +37,15 @@ end
 -- the live window on every change.
 local pending = nil
 
+-- A late verdict must not restore a forgotten trade. The expiry timer
+-- can still hold the snapshot after TRADE_CLOSED, so empty it too.
+ns.RegisterStore("pending trade", function(guid)
+    if pending and (guid == nil or pending.guid == guid) then
+        wipe(pending)
+        pending = nil
+    end
+end)
+
 local function ReadSide(infoFn, linkFn)
     local items = nil
 

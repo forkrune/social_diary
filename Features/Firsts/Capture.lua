@@ -246,5 +246,15 @@ ns.On("SD_TRADE_COMPLETED", function(_, guid, received)
     lastTrade = { guid = guid, t = ns.Now(), received = received }
 end)
 
+-- The bags can update after the giver has been forgotten. As with
+-- gifts already on the route, keep the origin without the giver.
+ns.RegisterStore("first item trade", function(guid)
+    if guid == nil then
+        lastTrade = nil
+    elseif lastTrade and lastTrade.guid == guid then
+        lastTrade.guid = nil
+    end
+end)
+
 -- The first reading after entering the world, which only arms.
 ns.On("SD_WORLD_SETTLED", function() Read() end)
