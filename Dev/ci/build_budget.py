@@ -2,6 +2,7 @@
 """Share independent lock-queue and native-work budgets across a CI job."""
 
 import fcntl
+from contextlib import nullcontext
 import json
 import math
 import os
@@ -46,7 +47,8 @@ def run_work(command, remaining):
         process.wait()
 
 
-def run(command, state_path, lock_path=LOCK, queue_seconds=QUEUE_SECONDS, work_seconds=WORK_SECONDS):
+def run(command, state_path, lock_path=LOCK, queue_seconds=QUEUE_SECONDS, work_seconds=WORK_SECONDS,
+        lock_required=True):
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -61,29 +63,30 @@ def run(command, state_path, lock_path=LOCK, queue_seconds=QUEUE_SECONDS, work_s
         return 124
 
     # r+ deliberately refuses to create the host-owner-provisioned lock.
-    with lock_path.open("r+") as lock:
-        queue_left = max(0, queue_seconds - state["queue_seconds"])
-        started = time.monotonic()
-        contended = False
-        try:
-            while True:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    if contended and time.monotonic() - started > queue_left:
-                        print("Shared lock queue budget exhausted.", file=sys.stderr)
-                        return 75
-                    break
-                except BlockingIOError:
-                    contended = True
-                    left = queue_left - (time.monotonic() - started)
-                    if left <= 0:
-                        print("Shared lock queue budget exhausted.", file=sys.stderr)
-                        return 75
-                    time.sleep(min(0.1, left))
-        finally:
-            if contended:
-                state["queue_seconds"] += time.monotonic() - started
-            save(state_path, state)
+    with (lock_path.open("r+") if lock_required else nullcontext()) as lock:
+        if lock is not None:
+            queue_left = max(0, queue_seconds - state["queue_seconds"])
+            started = time.monotonic()
+            contended = False
+            try:
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        if contended and time.monotonic() - started > queue_left:
+                            print("Shared lock queue budget exhausted.", file=sys.stderr)
+                            return 75
+                        break
+                    except BlockingIOError:
+                        contended = True
+                        left = queue_left - (time.monotonic() - started)
+                        if left <= 0:
+                            print("Shared lock queue budget exhausted.", file=sys.stderr)
+                            return 75
+                        time.sleep(min(0.1, left))
+            finally:
+                if contended:
+                    state["queue_seconds"] += time.monotonic() - started
+                save(state_path, state)
 
         started = time.monotonic()
         try:
@@ -94,6 +97,10 @@ def run(command, state_path, lock_path=LOCK, queue_seconds=QUEUE_SECONDS, work_s
 
 
 def main():
+    mode = os.environ.get("SOCIAL_DIARY_BUILD_MODE", "locked")
+    if mode not in ("locked", "light"):
+        raise ValueError("SOCIAL_DIARY_BUILD_MODE must be locked or light")
+
     def cancel(signum, _frame):
         raise Cancelled(signum)
 
@@ -104,7 +111,8 @@ def main():
         raise ValueError("Invalid CI job identity")
     state_path = Path(subprocess.check_output(
         ["git", "rev-parse", "--git-path", f"social-diary-budget-{key}.json"], text=True).strip())
-    return run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", *sys.argv[1:]], state_path)
+    return run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", *sys.argv[1:]], state_path,
+               lock_required=mode == "locked")
 
 
 if __name__ == "__main__":
